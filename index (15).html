@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRT + IRL Scanner</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--tx:#e6edf3;--mu:#8b949e;--bd:#30363d;--g:#2ea043;--r:#f85149;--b:#58a6ff}
+*{box-sizing:border-box}body{margin:0;padding:12px;background:var(--bg);color:var(--tx);font:14px system-ui,sans-serif}
+h1{font-size:18px;margin:0 0 10px}h2{font-size:15px;margin:14px 2px 6px}
+.panel{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label{display:flex;flex-direction:column;font-size:11px;color:var(--mu);gap:3px}
+select,input[type=number],input[type=text]{background:var(--bg);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:7px;font-size:14px;width:100%}
+.chk{flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
+.full{grid-column:1/-1}
+button{background:var(--b);color:#000;border:0;border-radius:8px;padding:11px;font-weight:700;font-size:15px;width:100%}
+button.sec{background:var(--card);color:var(--mu);border:1px solid var(--bd);margin-top:6px;font-weight:600;font-size:13px}
+button:disabled{opacity:.5}
+#st{color:var(--mu);font-size:12px;margin:8px 2px}
+.res{background:var(--card);border:1px solid var(--bd);border-left:4px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:8px}
+.res.bull{border-left-color:var(--g)}.res.bear{border-left-color:var(--r)}
+.hd{display:flex;justify-content:space-between;font-weight:700}
+.bull .sd{color:var(--g)}.bear .sd{color:var(--r)}
+.gr{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:6px;font-size:12px}
+.gr span{color:var(--mu);display:block;font-size:10px}
+.tag{font-size:11px;color:var(--mu);margin-top:6px}
+.irl{color:var(--b)}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border-bottom:1px solid var(--bd);padding:5px 6px;text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}th{color:var(--mu);font-weight:600}
+</style></head><body>
+<h1>CRT + IRL Scanner <small style="font-size:12px;opacity:.6">v9</small></h1>
+<div class="panel">
+ <label>Data source<select id="src"><option value="binance">Binance Futures</option><option value="mexc">MEXC Futures</option></select></label>
+ <label>CRT Timeframe<select id="tf"><option value="BOTH" selected>1H + 4H</option><option>1H</option><option>4H</option></select></label>
+ <label>Top coins (by volume)<input type="number" id="top" value="100" min="10" max="400"></label>
+ <label>Lookback (C2 sa huling n closed candles)<input type="number" id="look" value="1" min="1" max="5"></label>
+ <label>Max candles C1 → C2<input type="number" id="gap" value="4" min="1" max="10"></label>
+ <label>Min RR<input type="number" id="rr" value="1" step="0.5" min="0"></label>
+ <label>Sample balance ($)<input type="number" id="bal" value="100" min="1"></label>
+ <label>Risk kada setup ($)<input type="number" id="rk" value="1" min="0.1" step="0.1"></label>
+ <label class="chk"><input type="checkbox" id="irl" checked> CRT + IRL (sa C3: CISD body close sa 5m)</label>
+ <label class="chk"><input type="checkbox" id="lng" checked> Long (bull)</label>
+ <label class="chk"><input type="checkbox" id="sht" checked> Short (bear)</label>
+ <label class="chk full"><input type="checkbox" id="oc" checked> CRT + IRL · open C3 (entry sa open ng C3, para ikumpara sa CISD)</label>
+ <label class="chk full"><input type="checkbox" id="fe"> CRT + iFVG (walang IRL: sa C3 may FVG, tapos iFVG close, hintayin ang retest sa zone; sa 5m)</label>
+ <label class="chk full"><input type="checkbox" id="strict" checked> Strict (match reel): Long = C1 bearish + C2 bullish, C1 close sa loob ng IRL. Short = baliktad</label>
+ <label class="full">Discord webhook (optional)<input type="text" id="wh" placeholder="https://discord.com/api/webhooks/..."></label>
+ <label class="chk full"><input type="checkbox" id="auto"> Auto-scan every 5 min</label>
+ <div class="full"><button id="go">SCAN</button></div>
+</div>
+<div id="st">Ready.</div>
+<h2>Active setups (saved)</h2><div id="act"></div>
+<button id="clra" class="sec">Clear all active</button>
+<h2>Stats (backtest: IRL = entry sa CISD close · iFVG = entry sa retest ng zone)</h2><div id="stats" class="tw"></div>
+<h2>History (TP / SL hit)</h2><div id="hist"></div>
+<button id="exp" class="sec">Export history (CSV)</button>
+<button id="clr" class="sec">Clear history</button>
+<script>
+const $=id=>document.getElementById(id);
+window.addEventListener('error',e=>{$('st').textContent='JS error: '+e.message+' (line '+e.lineno+')';$('go').disabled=false});
+window.addEventListener('unhandledrejection',e=>{$('st').textContent='JS error: '+((e.reason&&e.reason.message)||e.reason);$('go').disabled=false});
+const TF={'5m':{m:'Min5',b:'5m',s:300},'15m':{m:'Min15',b:'15m',s:900},'1H':{m:'Min60',b:'1h',s:3600},'4H':{m:'Hour4',b:'4h',s:14400},'1D':{m:'Day1',b:'1d',s:86400},'1W':{m:'Week1',b:'1w',s:604800}};
+const ALLTF=['1H','4H'],PDTF=['15m','1H','4H'],TFO=['15m','1H','4H','1D','1W'];
+const TVI={'15m':'15','1H':'60','4H':'240','1D':'D','1W':'W'};
+const sent=new Set();let timer=null;
+
+// ---- settings ----
+const SET=['src','tf','top','look','gap','rr','irl','lng','sht','oc','fe','strict','wh','bal','rk'];
+function loadSet(){try{const s=JSON.parse(localStorage.getItem('crtirl_set')||'{}');for(const k of SET){if(!(k in s))continue;const el=$(k);if(el.type==='checkbox')el.checked=s[k];else el.value=s[k]}}catch(e){}}
+function saveSet(){try{const s={};for(const k of SET){const el=$(k);s[k]=el.type==='checkbox'?el.checked:el.value}localStorage.setItem('crtirl_set',JSON.stringify(s))}catch(e){}}
+
+// ---- data ----
+async function jget(u){const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function universe(src,n){
+ if(src==='mexc'){const j=await jget('https://contract.mexc.com/api/v1/contract/ticker');
+  return j.data.filter(x=>x.symbol.endsWith('_USDT')).sort((a,b)=>b.amount24-a.amount24).slice(0,n).map(x=>x.symbol)}
+ const j=await jget('https://fapi.binance.com/fapi/v1/ticker/24hr');
+ return j.filter(x=>x.symbol.endsWith('USDT')).sort((a,b)=>b.quoteVolume-a.quoteVolume).slice(0,n).map(x=>x.symbol)}
+async function klines(src,sym,tf){
+ if(src==='mexc'){const d=(await jget(`https://contract.mexc.com/api/v1/contract/kline/${sym}?interval=${TF[tf].m}`)).data;
+  return d.time.map((t,i)=>({t,o:+d.open[i],h:+d.high[i],l:+d.low[i],c:+d.close[i]})).slice(-300)}
+ const j=await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${TF[tf].b}&limit=300`);
+ return j.map(k=>({t:k[0]/1000,o:+k[1],h:+k[2],l:+k[3],c:+k[4]}))}
+
+//<<CORE
+// IRL = unmitigated FVG (same TF) completed before C1; CRT extreme (and C1 close in strict) must be inside it
+function findIRL(cs,end,ref,bull,cl){
+ for(let k=end-1;k>=Math.max(2,end-60);k--){
+  const a=cs[k-2],c=cs[k];let lo,hi;
+  if(bull){if(c.l>a.h){lo=a.h;hi=c.l}else continue}
+  else{if(c.h<a.l){lo=c.h;hi=a.l}else continue}
+  let dead=false;
+  for(let m=k+1;m<=end;m++){if(bull?cs[m].c<lo:cs[m].c>hi){dead=true;break}}
+  if(dead)continue;
+  const tol=cl==null?(hi-lo)*0.1:0;
+  if(ref>=lo-tol&&ref<=hi+tol&&(cl==null||(cl>=lo-tol&&cl<=hi+tol)))return{lo,hi}}
+ return null}
+
+// previous day's daily candle (the day before the day that contains time t)
+function prevDay(daily,t){
+ if(!daily)return null;
+ for(let k=1;k<daily.length;k++){
+  if(daily[k].t<=t&&t<daily[k].t+86400){return Math.abs(daily[k].t-daily[k-1].t-86400)<3600?daily[k-1]:null}}
+ return null}
+
+// C1 = any candle up to `gap` candles before C2. Candles between C1 and C2 stay inside C1's range.
+// C2 = first candle that leaves C1's range on ONE side and closes back inside it.
+function analyze(sym,cs,tf,o,daily){
+ if(o.pd&&!PDTF.includes(tf))return[];
+ const sec=TF[tf].s,now=Date.now()/1000;
+ cs=cs.slice(-300);
+ const lc=cs.length-1-((cs.length&&cs[cs.length-1].t+sec>now)?1:0);
+ const out=[];
+ for(let back=0;back<o.look;back++){
+  const j=lc-back;if(j<5)break;
+  const c2=cs[j];
+  for(const bull of[true,false]){if(bull?!o.long:!o.short)continue;
+   for(let g=1;g<=o.gap;g++){
+    const i1=j-g;if(i1<3)break;
+    const c1=cs[i1];
+    let inside=true;
+    for(let m=i1+1;m<j;m++){if(cs[m].h>c1.h||cs[m].l<c1.l){inside=false;break}}
+    if(!inside)continue;
+    const ok=bull?(c2.l<c1.l&&c2.h<=c1.h&&c2.c>c1.l&&c2.c<c1.h):(c2.h>c1.h&&c2.l>=c1.l&&c2.c<c1.h&&c2.c>c1.l);
+    if(!ok)continue;
+    if(o.strict&&!(bull?(c1.c<c1.o&&c2.c>c2.o):(c1.c>c1.o&&c2.c<c2.o)))continue;
+    const z=findIRL(cs,i1,bull?c1.l:c1.h,bull,o.strict?c1.c:null);
+    let pd=null;
+    if(o.pd){const p=prevDay(daily,c2.t);if(p){if(bull&&c2.l<=p.l&&c2.h>=p.l)pd=p.l;if(!bull&&c2.h>=p.h&&c2.l<=p.h)pd=p.h}}
+    if(o.irl&&!z)continue;
+    if(o.pd&&pd==null)continue;
+    const c3=cs[j+1];
+    const entry=c3?c3.o:c2.c,t3=c3?c3.t:c2.t+sec;
+    const sl=bull?c2.l:c2.h,tp=bull?c1.h:c1.l;
+    const risk=bull?entry-sl:sl-entry,reward=bull?tp-entry:entry-tp;
+    if(risk<=0||reward<=0)continue;
+    const rr=reward/risk;if(rr<o.rr)continue;
+    out.push({sym,side:bull?'bull':'bear',entry,sl,tp,rr,z,pd,c2c:c2.c,crtH:c1.h,crtL:c1.l,t:c2.t,t1:c1.t,t3,gap:g,back,v:2});
+    break}}}
+ return out}
+// CRT + IRL entry (during C3): price first goes below the C2 close (bull), then a CISD body close on the LTF = entry
+function evalCI(r,ls){
+ const sec=TF[r.tf].s,l2=TF[r.ltf].s,now=Date.now()/1000,bull=r.side==='bull',m=bull?1:-1;
+ const T=x=>bull?x:{t:x.t,o:-x.o,h:-x.l,l:-x.h,c:-x.c};
+ const e2=r.t+sec,A=ls.filter(c=>c.t>=r.t-sec&&c.t<e2+sec&&c.t+l2<=now).map(T),k0=A.findIndex(c=>c.t>=e2);
+ if(k0<0)return{st:'none'};
+ const C=m*r.c2c,S=m*r.sl,H=m*r.tp;let d=-1;
+ for(let i=k0;i<A.length;i++){if(A[i].l<=S)return{st:'void'};if(A[i].l<C){d=i;break}}
+ if(d<0)return{st:'none'};
+ let lvl=null;
+ for(let i=d;i<A.length;i++){const c=A[i];
+  if(c.l<=S)return{st:'void'};
+  if(lvl!==null&&c.c>lvl){const e=c.c;if(e<=S||e>=H)return{st:'void'};
+   const rr=(H-e)/(e-S);if(rr<(r.minrr||0))return{st:'void'};
+   return{st:'live',entry:m*e,rr,te:c.t+l2}}
+  if(lvl===null&&c.c<c.o){let q=i;while(q-1>=0&&A[q-1].c<A[q-1].o)q--;lvl=A[q].o}}
+ return{st:'dev',lvl:lvl==null?null:m*lvl}}
+function resolveCI(r,cs){
+ const e=evalCI(r,cs),sec=TF[r.tf].s;
+ if(e.st==='void')return{res:'VOID',t:0};
+ if(e.st==='none'||e.st==='dev'){if(Date.now()/1000>=r.t+2*sec)return{res:'VOID',t:0};if(e.st==='dev'){r.st='dev';r.lvl=e.lvl}return null}
+ r.st='live';r.entry=e.entry;r.rr=e.rr;r.te=e.te;const bull=r.side==='bull';
+ for(const c of cs){if(c.t<e.te)continue;
+  const sl=bull?c.l<=r.sl:c.h>=r.sl,tp=bull?c.h>=r.tp:c.l<=r.tp;
+  if(sl)return{res:'SL',t:c.t};if(tp)return{res:'TP',t:c.t}}
+ return null}
+// CRT + iFVG (during C3, LTF): FVG forms, a body close inverts it (iFVG), then wait for the retest of the zone edge = entry
+function ifvFrom(r,tf,ls,lt,o){
+ const sec=TF[tf].s,l2=TF[lt].s,now=Date.now()/1000,bull=r.side==='bull',s=bull?1:-1;
+ const T=x=>bull?x:{t:x.t,o:-x.o,h:-x.l,l:-x.h,c:-x.c};
+ const H=bull?r.crtH:-r.crtL,Lw=bull?r.crtL:-r.crtH,low=s*r.sl,e2=r.t+sec;
+ const A=ls.filter(c=>c.t>=r.t&&c.t<e2+sec&&c.t+l2<=now).map(T),k0=A.findIndex(c=>c.t>=e2);
+ if(k0<0)return null;
+ for(let k=k0+2;k<A.length;k++){
+  if(!(A[k].h<A[k-2].l))continue;
+  const zl=A[k].h,zh=A[k-2].l;let mi=-1;
+  for(let m=k+1;m<A.length;m++){if(A[m].l<=low)break;if(A[m].c>zh){mi=m;break}}
+  if(mi<0)continue;
+  const e=zh,mid=H;if(e<=low||e>=H)continue;
+  const risk=e-low,rr=(H-e)/risk,rr1=(mid-e)/risk;if(rr<o.rr)continue;
+  return{...r,fe:true,ifv:true,entry:s*e,tp:s*H,tp1:s*mid,rr,rr1,z:bull?{lo:zl,hi:zh}:{lo:-zh,hi:-zl},c2t:r.t,t:A[mi].t,t3:A[mi].t,exp:r.t+2*sec,st:'wait'}}
+ return null}
+// FE tracking: limit entry at CE; SL before fill = void; TP1 = half off + BE; TP2 = range extreme; keeps tracking past TP2 for max RR
+function resolveFE(r,cs){
+ const bull=r.side==='bull',m=bull?1:-1,E=m*r.entry,S=m*r.sl,P1=m*r.tp1,P2=m*r.tp,risk=E-S;
+ let filled=false,t1=false,ext=false,max=0,ft=0,p1=0,p2=0;const F=o=>({...o,ft,p1,p2});
+ for(const c of cs){if(c.t<=r.t3)continue;
+  const hi=bull?c.h:-c.l,lo=bull?c.l:-c.h;
+  if(!filled){if(lo<=S||(hi>=P1&&lo>E))return F({res:'VOID',t:c.t});if(lo<=E){filled=true;ft=c.t}continue}
+  max=Math.max(max,(hi-E)/risk);
+  if(!ext){
+   if(!t1){if(lo<=S)return F({res:'SL',t:c.t,max})}else if(lo<=E)return F({res:'TP1',t:c.t,max});
+   if(hi>=P1&&!t1){t1=true;p1=c.t}if(hi>=P2){ext=true;p2=c.t}}
+  else if(m*c.c<P2)return F({res:'TP2',t:c.t,max})}
+ if(!filled&&r.exp&&Date.now()/1000>r.exp)return F({res:'VOID',t:0});
+ r.st=filled?'live':'wait';if(filled)r.ft=ft;return null}
+//>>CORE
+
+// ---- display ----
+const f=n=>+n.toPrecision(6);
+const ts=t=>new Date(t*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const tv=(r,iv)=>`https://www.tradingview.com/chart/?symbol=${r.src==='mexc'?'MEXC':'BINANCE'}:${r.sym.replace('_','')}.P&interval=${iv||((r.ci||r.ifv)?'5':(TVI[r.tf]||'240'))}`;
+const trigTag=r=>r.fe?'FVG Entry':r.z&&r.pd?'IRL+PDH/PDL':r.z?'IRL':r.pd?'PDH/PDL':'Walang IRL/PDH-PDL';
+const stF=r=>!r.ifv||r.res?'':r.st==='live'?`<div class="tag" style="color:var(--g)">🟢 ENTRY NA — na-retest ang iFVG zone ${r.ft?ts(r.ft):''}</div>`:`<div class="tag" style="color:#f5b942">⏳ NAGHIHINTAY NG RETEST — hindi pa nata-touch ng price ang iFVG zone (entry ${f(r.entry)})</div>`;
+const stC=r=>!r.ci?'':r.st==='dev'&&!r.res?`<div class="tag" style="color:#f5b942">⏳ DEVELOPING — ${r.side==='bull'?'bumaba na sa ilalim':'tumaas na sa itaas'} ng close ng C2 ang price; naghihintay ng CISD body close ${r.lvl!=null?(r.side==='bull'?'sa itaas':'sa ilalim')+' ng '+f(r.lvl):''}</div>`:`<div class="tag" style="color:var(--g)">✅ ENTRY NA — CISD body close · ${r.ltf} candle na nagbukas ng ${r.te?ts(r.te-TF[r.ltf].s):''}</div>`;
+const c1L=r=>(r.ci||r.ifv)?`<div class="tag"><a href="${tv(r,TVI[r.tf])}" target="_blank" rel="noopener" style="color:#4da3ff;font-weight:600;text-decoration:underline">📈 TradingView ${r.tf} (HTF)</a> &nbsp;·&nbsp; <a href="${tv(r,'5')}" target="_blank" rel="noopener" style="color:#4da3ff;font-weight:600;text-decoration:underline">📈 TradingView 5m (LTF)</a></div>`:'';
+function cardFE(r,extra){const bull=r.side==='bull';
+ return `<div class="res ${r.side}"><div class="hd"><a href="${tv(r)}" target="_blank" rel="noopener" style="color:var(--tx);text-decoration:underline">${r.sym} 📈 ${r.tf} · FVG Entry</a><span class="sd">${bull?'🟢 LONG':'🔴 SHORT'}</span></div>
+ <div class="gr"><div><span>Entry (${r.ifv?'iFVG edge':'CE ng FVG'})</span>${f(r.entry)}</div><div><span>SL (sweep)</span>${f(r.sl)}</div>${r.ifv?'':`<div><span>TP1 (CRT 50%)</span>${f(r.tp1)} · ${r.rr1.toFixed(2)}R</div>`}<div><span>${r.ifv?'TP':'TP2'} (CRT ${bull?'H':'L'})</span>${f(r.tp)} · ${r.rr.toFixed(2)}R</div></div>
+ ${stF(r)}${c1L(r)}<div class="tag irl">${r.ifv?'iFVG':'FVG'} ${f(r.z.lo)} – ${f(r.z.hi)} · C2 sweep ${ts(r.c2t)} · ${r.ifv?'iFVG close':'MSS body close'} ${ts(r.t)} (${r.ltf})</div>
+ <div class="tag">CRT H ${f(r.crtH)} · CRT L ${f(r.crtL)} · C1: ${ts(r.t1)}</div>${extra||''}</div>`}
+function card(r,extra){if(r.fe)return cardFE(r,extra);
+ const sec=TF[r.tf]?TF[r.tf].s:0,now=Date.now()/1000,t3=r.t3||r.t+sec;
+ const c3=now<t3+sec?'C3: ongoing, hindi pa nag-close':'C3: nag-close na';
+ const bull=r.side==='bull';
+ const trig=[r.z?`IRL ✔ FVG ${f(r.z.lo)} – ${f(r.z.hi)}`:'',r.pd?`${bull?'PDL':'PDH'} ✔ ${f(r.pd)}`:''].filter(Boolean).join(' · ')||'Walang IRL/PDH-PDL match';
+ return `<div class="res ${r.side}"><div class="hd"><a href="${tv(r)}" target="_blank" rel="noopener" style="color:var(--tx);text-decoration:underline">${r.sym} 📈 ${r.tf||''}</a><span class="sd">${bull?'🟢 LONG (Bull CRT)':'🔴 SHORT (Bear CRT)'}</span></div>
+ <div class="gr"><div><span>Entry (${r.ci?'CISD close':'open C3'})</span>${r.entry!=null?f(r.entry):'-'}</div><div><span>SL (C2 ${bull?'low':'high'})</span>${f(r.sl)}</div><div><span>TP (CRT ${bull?'H':'L'})</span>${f(r.tp)}</div><div><span>RR</span>${r.rr?r.rr.toFixed(2):'-'}</div></div>
+ <div class="tag">CRT H ${f(r.crtH)} · CRT L ${f(r.crtL)}</div>
+ ${stC(r)}${c1L(r)}<div class="tag irl">${trig}</div>
+ <div class="tag">C1: ${ts(r.t1||r.t-sec)} · C2: ${ts(r.t)} (C1→C2: ${r.gap||1} candle) · ${c3} (bukas ${ts(t3)})<br>Oras = oras ng pagbukas ng candle, kapareho ng TradingView${r.v?'':' · (lumang rules, hindi kasama sa stats)'}</div>${extra||''}</div>`}
+
+async function discord(r){if(r.entry==null)return;
+ const url=$('wh').value.trim();if(!url)return;
+ const key=idOf(r);if(sent.has(key))return;sent.add(key);
+ const msg=`${r.side==='bull'?'🟢 LONG':'🔴 SHORT'} **${r.sym}** — CRT (${r.tf}) · ${trigTag(r)}\nEntry (${r.ci?'CISD close':r.ifv?'iFVG retest':'open C3'}) ${f(r.entry)} | SL ${f(r.sl)} | TP ${f(r.tp)} | RR ${r.rr.toFixed(2)}`;
+ try{await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:msg})})}catch(e){}}
+
+// ---- saved setups ----
+const K_ACT='crtirl_active',K_HIS='crtirl_hist',HMAX=2000;
+const load=k=>{try{return JSON.parse(localStorage.getItem(k)||'[]')}catch(e){return[]}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let active=load(K_ACT),hist=load(K_HIS).filter(r=>!r.late);
+const idOf=r=>`${r.src}|${r.tf}|${r.sym}|${r.side}|${r.t1||''}|${r.t}|${r.ifv?'IF':r.ci?'CI':r.fe?'FE':r.oc?'OC':''}|${r.ltf||''}`;
+
+// first candle from C3 onward that touches SL or TP (both in one candle = SL, conservative)
+function resolve(r,cs){if(r.ci)return resolveCI(r,cs);if(r.fe)return resolveFE(r,cs);
+ const bull=r.side==='bull';
+ for(const c of cs){
+  if(c.t<=r.t)continue;
+  const sl=bull?c.l<=r.sl:c.h>=r.sl,tp=bull?c.h>=r.tp:c.l<=r.tp;
+  if(sl)return{res:'SL',t:c.t};
+  if(tp)return{res:'TP',t:c.t}}
+ return null}
+
+const rOf=r=>r.fe?(r.res==='SL'?-1:0.5*r.rr1+(r.res==='TP2'?0.5*r.rr:0)):(r.res==='TP'?r.rr:-1);
+function balHTML(){
+ const B=+$('bal').value||100,K=+$('rk').value||1,pct=K/B*100,H=hist.filter(r=>r.v===2&&r.res).sort((a,b)=>a.rt-b.rt);
+ if(!H.length)return'';
+ const sim=(x,c)=>{let bal=B,pk=B,dd=0;for(const r of x){bal+=(c?bal*K/B:K)*rOf(r);pk=Math.max(pk,bal);dd=Math.max(dd,pk-bal)}return{bal,dd}};
+ const row=(n,t,w,m,z)=>{const net=z.bal-B;return `<tr><td>${n}</td><td>${t}</td><td>${w}</td><td>${m}</td><td style="color:${net>=0?'var(--g)':'var(--r)'}">${net>=0?'+':'-'}$${Math.abs(net).toFixed(2)}</td><td>$${z.bal.toFixed(2)}</td><td>-$${z.dd.toFixed(2)}</td></tr>`};
+ const rows=SEC.map(([n,t])=>{const x=H.filter(t);if(!x.length)return'';const w=x.filter(r=>rOf(r)>0).length;
+  return row(n,x.length,(w/x.length*100).toFixed(0)+'%','Fixed $'+K,sim(x,0))+row('','','','Compound '+pct.toFixed(1)+'%',sim(x,1))}).join('');
+ return `<div class="tag"><b>Sample balance $${B} · Fixed $${K} kada setup vs Compounding ${pct.toFixed(1)}% ng kasalukuyang balance</b></div><table><tr><th>Strategy</th><th>Trades</th><th>Win%</th><th>Mode</th><th>Net</th><th>Balance</th><th>Max DD</th></tr>${rows}</table><div class="tag">Kanya-kanyang $${B} ang simula ng bawat strategy; hindi sila pinagsasama dahil pwedeng lumabas ang iisang setup sa dalawa.</div>`}
+function statsHTML(){
+ const H=hist.filter(r=>r.v===2&&r.res);
+ if(!H.length)return '<div class="tag">Wala pang stats. Lalabas dito kapag may TP/SL na.</div>';
+ const g={};
+ const add=(k,r)=>{const x=g[k]||(g[k]={tp:0,sl:0,r:0});if(r.fe){if(r.res==='SL'){x.sl++;x.r-=1}else{x.tp++;x.r+=0.5*r.rr1+(r.res==='TP2'?0.5*r.rr:0)}}else if(r.res==='TP'){x.tp++;x.r+=r.rr}else{x.sl++;x.r-=1}};
+ for(const r of H){const sd=r.side==='bull'?'Long':'Short',Q=r.ifv?'iFVG ':r.ci?'IRL ':r.fe?'FE ':r.oc?'Open C3 ':'';add(Q+'ALL',r);add(Q+sd.toUpperCase(),r);add(Q+r.tf+(r.ltf?'→'+r.ltf:'')+' '+sd,r);if(!r.fe&&!r.ci&&!r.oc)add('Trigger: '+trigTag(r),r)}
+ const rank=k=>/^(FE|IRL|iFVG|Open C3) /.test(k)?200:k==='ALL'?0:k==='LONG'?1:k==='SHORT'?2:k.startsWith('Trigger')?100:10+TFO.indexOf(k.split(' ')[0])*2+(k.endsWith('Long')?0:1);
+ const F=H.filter(r=>r.fe),FM=F.filter(r=>r.max),FEN=F.length?`<div class="tag">FE: TP1 lang ${F.filter(r=>r.res==='TP1').length} · umabot TP2 ${F.filter(r=>r.res==='TP2').length} · average max RR na inabot ${FM.length?(FM.reduce((a,r)=>a+r.max,0)/FM.length).toFixed(2):'-'}</div>`:'';const rows=Object.keys(g).sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b)).map(k=>{
+  const x=g[k],n=x.tp+x.sl;
+  return `<tr><td>${k}</td><td>${x.tp}</td><td>${x.sl}</td><td>${(x.tp/n*100).toFixed(0)}%</td><td style="color:${x.r>=0?'var(--g)':'var(--r)'}">${x.r>=0?'+':''}${x.r.toFixed(1)}R</td></tr>`}).join('');
+ return balHTML()+`<table><tr><th>Grupo</th><th>TP</th><th>SL</th><th>Win%</th><th>Total R</th></tr>${rows}</table><div class="tag">R: TP = +RR ng setup, SL = -1R. FE: TP1 = half off sa 50% + BE, TP2 = buo.</div>${FEN}`}
+
+const SEC=[['CRT + IRL · 1H → 5m',r=>r.ci&&r.tf==='1H'],['CRT + IRL · 4H → 5m',r=>r.ci&&r.tf==='4H'],['CRT + IRL · open C3 · 1H',r=>r.oc&&r.tf==='1H'],['CRT + IRL · open C3 · 4H',r=>r.oc&&r.tf==='4H'],['CRT + iFVG · 1H → 5m',r=>r.ifv&&r.tf==='1H'],['CRT + iFVG · 4H → 5m',r=>r.ifv&&r.tf==='4H']];
+const grp=(L,fn)=>SEC.map(([n,t])=>{const x=L.filter(t);return x.length?`<div class="tag"><b>${n} (${x.length})</b></div>`+x.map(fn).join(''):''}).join('');
+function render(){
+ $('act').innerHTML=active.length?grp(active,r=>card(r,`<div class="tag">${r.src.toUpperCase()} · ${r.tf} · Now ${r.now?f(r.now):'-'} · <a href="#" data-rm="${idOf(r)}" style="color:var(--r)">remove</a></div>`)):'<div class="tag">No active setups saved.</div>';
+ $('stats').innerHTML=statsHTML();
+ $('hist').innerHTML=grp(hist.slice(0,30),r=>card(r,`<div class="tag"><b style="color:${r.res!=='SL'?'var(--g)':'var(--r)'}">${r.fe?({TP2:r.ifv?'TP HIT':'TP2 FULL',TP1:'TP1 LANG (BE)',SL:'SL'})[r.res]:r.res+' HIT'}</b>${r.fe&&r.max?` · max RR ${r.max.toFixed(2)}`:''} · ${r.fe&&r.ft?` · fill ${ts(r.ft)}${r.p1t&&!r.ifv?' · TP1 '+ts(r.p1t):''}`:''} · oras: ${ts(r.rt)}${r.ex?' (eksakto, 1m)':' (oras ng candle)'}</div>`))+(hist.length>30?`<div class="tag">Ipinapakita ang pinakabagong 30 sa ${hist.length}. Lahat ay nasa CSV export.</div>`:'')}
+
+async function m1(src,sym,t0,sec){
+ try{if(src==='mexc'){const d=(await jget(`https://contract.mexc.com/api/v1/contract/kline/${sym}?interval=Min1&start=${t0}&end=${t0+sec}`)).data;
+  return d.time.map((t,i)=>({t,o:+d.open[i],h:+d.high[i],l:+d.low[i],c:+d.close[i]}))}
+  const j=await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=1m&startTime=${t0*1000}&limit=${Math.min(1500,Math.ceil(sec/60))}`);
+  return j.map(k=>({t:k[0]/1000,o:+k[1],h:+k[2],l:+k[3],c:+k[4]}))}catch(e){return null}}
+// exact minute of the SL/TP hit: replay the 1m candles inside the hit candle
+async function refine(r,h){try{
+ const bull=r.side==='bull',m=bull?1:-1,sec=TF[r.ltf||r.tf].s,hi=c=>bull?c.h:-c.l,lo=c=>bull?c.l:-c.h;
+ const first=async(ct,test)=>{const mm=await m1(r.src,r.sym,ct,sec),c=mm&&mm.find(test);return c?{t:c.t,ok:1}:{t:ct,ok:0}};
+ if(!r.fe){const mm=await m1(r.src,r.sym,h.t,sec);if(!mm)return;
+  for(const c of mm){const sl=lo(c)<=m*r.sl,tp=hi(c)>=m*r.tp;if(sl||tp){h.res=sl?'SL':'TP';h.t=c.t;h.ex=1;return}}return}
+ const E=m*r.entry,S=m*r.sl,P1=m*r.tp1,P2=m*r.tp;
+ h.ft=(await first(h.ft,c=>lo(c)<=E)).t;if(h.p1)h.p1t=(await first(h.p1,c=>hi(c)>=P1)).t;
+ const x=h.res==='SL'?await first(h.t,c=>lo(c)<=S):h.res==='TP1'?await first(h.t,c=>lo(c)<=E):await first(h.p2,c=>hi(c)>=P2);
+ h.t=x.t;h.ex=x.ok}catch(e){}}
+async function updateActive(){
+ const cache={},keep=[];
+ for(const r of active){
+  try{
+   const key=r.src+'|'+(r.ltf||r.tf)+'|'+r.sym;
+   if(!cache[key])cache[key]=await klines(r.src,r.sym,r.ltf||r.tf);
+   const cs=cache[key];r.now=cs[cs.length-1].c;
+   const h=resolve(r,cs);
+   if(h){if(r.fresh||h.res==='VOID')continue;await refine(r,h);r.res=h.res;r.rt=h.t;r.ex=h.ex;if(h.max)r.max=h.max;if(h.ft){r.ft=h.ft;r.p1t=h.p1t}hist.unshift(r);continue}}
+  catch(e){}
+  if((r.ci||r.ifv)&&r.st==='live'&&!r.al){r.al=1;discord(r)}
+  if(r.fresh){delete r.fresh;discord(r)}
+  keep.push(r)}
+ active=keep;hist=hist.slice(0,HMAX);
+ save(K_ACT,active);save(K_HIS,hist);render()}
+
+function exportCSV(){
+ const iso=t=>t?new Date(t*1000).toISOString():'';
+ const rows=[['symbol','tf','side','entry','sl','tp','rr','result','result_candle_time','C1_open','C2_open','C3_open','trigger','legacy_rules']];
+ for(const r of hist)rows.push([r.sym,r.tf,r.side,r.entry,r.sl,r.tp,r.rr.toFixed(2),r.res,iso(r.rt),iso(r.t1),iso(r.t),iso(r.t3),trigTag(r),r.v?0:1]);
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([rows.map(x=>x.join(',')).join('\n')],{type:'text/csv'}));
+ a.download='crt-irl-history.csv';document.body.appendChild(a);a.click();a.remove()}
+
+async function scan(){
+ let src=$('src').value;
+ const tfs=$('tf').value==='BOTH'?ALLTF:[$('tf').value];
+ const o={look:+$('look').value||1,gap:+$('gap').value||4,irl:$('irl').checked,pd:false,long:$('lng').checked,short:$('sht').checked,fe:$('fe').checked,oc:$('oc').checked,rr:+$('rr').value||0,strict:$('strict').checked};
+ saveSet();$('go').disabled=true;
+ let list;
+ try{$('st').textContent='Loading symbols...';list=await universe(src,+$('top').value||100)}
+ catch(e){
+  if(src==='mexc'){
+   try{src='binance';$('src').value='binance';$('st').textContent='MEXC blocked, switching to Binance...';list=await universe(src,+$('top').value||100)}
+   catch(e2){$('st').textContent='Error: '+e2.message+' (MEXC and Binance both failed)';$('go').disabled=false;return}
+  }else{$('st').textContent='Error loading symbols: '+e.message;$('go').disabled=false;return}}
+ const found=[];let done=0,fail=0;
+ for(let i=0;i<list.length;i+=6){
+  await Promise.all(list.slice(i,i+6).map(async s=>{
+   const cache={},get=async t=>cache[t]||(cache[t]=await klines(src,s,t));
+   try{for(const tf of tfs){
+     if(o.pd&&!PDTF.includes(tf))continue;
+     const cs=await get(tf);if(o.irl){const base=analyze(s,cs,tf,{...o,rr:0},null);if(o.oc)found.push(...base.filter(r=>r.rr>=o.rr).map(r=>({...r,oc:true,src,tf})));for(const lt of['5m']){if(!base.length)break;const ls=await get(lt);for(const r of base){const x={...r,ci:true,ltf:lt,src,tf,minrr:o.rr,rr:undefined,entry:undefined},e=evalCI(x,ls);if(e.st==='dev'){x.st='dev';x.lvl=e.lvl;found.push(x)}else if(e.st==='live'){Object.assign(x,{st:'live',entry:e.entry,rr:e.rr,te:e.te});found.push(x)}}}}if(o.fe){const base=analyze(s,cs,tf,{...o,irl:false,rr:0},null);if(base.length){const lt='5m',ls=await get(lt);for(const r of base){const x=ifvFrom(r,tf,ls,lt,o);if(x)found.push({...x,src,tf,ltf:lt})}}}}}
+   catch(e){fail++}
+   done++;$('st').textContent=`Scanning ${done}/${list.length} · found ${found.length}`}))}
+ const fresh=new Set();
+ for(const r of found){
+  const id=idOf(r);
+  if(!active.some(a=>idOf(a)===id)&&!hist.some(h=>idOf(h)===id)){r.fresh=true;active.push(r);fresh.add(id)}}
+ $('st').textContent='Checking saved setups for TP/SL...';
+ await updateActive();
+ active.sort((a,b)=>b.t-a.t);save(K_ACT,active);render();
+ const added=active.filter(a=>fresh.has(idOf(a))).length,done0=fresh.size-added;
+ const skip=o.pd&&tfs.some(t=>!PDTF.includes(t))?' · PDH/PDL: walang 1D/1W':'';
+ $('st').textContent=`Done: ${list.length} coins · ${added} new${done0?` (${done0} tapos na bago pa makita, hindi isinama)`:''} · ${active.length} active${fail?` · ${fail} failed`:''}${skip} · ${new Date().toLocaleTimeString()}`;
+ $('go').disabled=false}
+
+$('go').onclick=scan;
+$('act').onclick=e=>{const id=e.target.dataset&&e.target.dataset.rm;if(!id)return;e.preventDefault();active=active.filter(a=>idOf(a)!==id);save(K_ACT,active);render()};
+$('clra').onclick=()=>{if(confirm('Clear all active setups?')){active=[];save(K_ACT,active);render()}};
+$('clr').onclick=()=>{if(confirm('Clear all history and stats?')){hist=[];save(K_HIS,hist);render()}};
+$('exp').onclick=exportCSV;
+$('auto').onchange=e=>{clearInterval(timer);if(e.target.checked){scan();timer=setInterval(scan,300000)}};
+loadSet();try{if(!localStorage.getItem('bal100')){$('bal').value='100';localStorage.setItem('bal100','1');saveSet()}}catch(e){}if(!['1H','4H','BOTH'].includes($('tf').value))$('tf').value='BOTH';['bal','rk'].forEach(k=>$(k).onchange=()=>{saveSet();render()});try{if(!localStorage.getItem('clean8')){localStorage.removeItem(K_ACT);localStorage.removeItem(K_HIS);active=[];hist=[];localStorage.setItem('clean8','1')}}catch(e){}render();updateActive();
+</script></body></html>
